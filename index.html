@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="化妆品产品库静态快照：Open Beauty Facts（ODbL 1.0）与 BEAUTEE INCI 词典（MIT）。">
+  <title>化妆品产品库</title>
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <p class="eyebrow">静态快照 · 只读展示</p>
+      <h1>化妆品产品库</h1>
+      <p class="lede">
+        本页是按底库导出的静态快照，不是直连 sqlite 的实时页。
+        数据来自 <a href="https://world.openbeautyfacts.org/data">Open Beauty Facts</a> 官方每日数据包（ODbL 1.0），
+        成分词典为 <a href="https://github.com/beauteeru/cosmetic-ingredients-dataset">BEAUTEE Cosmetic Ingredients Dataset Lite</a>（MIT）。
+        底库更新后，需重新运行导出脚本才会反映在本页。
+      </p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <noscript>
+      <div class="banner error">本页需要在浏览器中启用 JavaScript，才能浏览产品、筛选与成分详情。</div>
+    </noscript>
+    <div id="load-error" class="banner error" hidden></div>
+
+    <section id="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">库概览</h2>
+      <div id="overview-metrics" class="metric-grid"></div>
+      <div id="overview-match" class="metric-grid metric-grid-3"></div>
+      <div class="split">
+        <div class="card">
+          <h3>品牌分布</h3>
+          <div id="brand-chart" class="bar-chart"></div>
+          <table class="plain" id="brand-table">
+            <thead><tr><th>品牌</th><th>产品数</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3>质量标记（只标记，不删除）</h3>
+          <div id="flag-block"></div>
+          <p id="ingest-caption" class="caption"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="filters" aria-labelledby="filters-title">
+      <h2 id="filters-title">搜索与筛选</h2>
+      <form class="card filter-grid" id="filter-form" action="#" method="get">
+        <label>
+          <span>品牌</span>
+          <select id="filter-brand" name="brand"></select>
+        </label>
+        <label>
+          <span>名称关键词</span>
+          <input id="filter-name" name="name" type="search" placeholder="例如 Effaclar / Moisturizing" autocomplete="off">
+        </label>
+        <label>
+          <span>条形码</span>
+          <input id="filter-barcode" name="barcode" type="search" placeholder="数字，支持部分匹配" autocomplete="off" inputmode="numeric">
+        </label>
+        <label>
+          <span>质量标记</span>
+          <select id="filter-flag" name="flag"></select>
+        </label>
+        <div class="filter-actions">
+          <button type="reset" id="filter-reset">清除筛选</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="results" aria-labelledby="results-title">
+      <h2 id="results-title">产品列表</h2>
+      <p id="results-count" class="caption"></p>
+      <div class="table-wrap card">
+        <table class="data" id="results-table">
+          <thead>
+            <tr>
+              <th>产品ID</th>
+              <th>条形码</th>
+              <th>名称</th>
+              <th>品牌</th>
+              <th>规格</th>
+              <th>成分条数</th>
+              <th>质量标记</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="detail" aria-labelledby="detail-title">
+      <h2 id="detail-title">产品详情</h2>
+      <div id="detail-body" class="card"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>
+        数据来源：<a href="https://world.openbeautyfacts.org/data">Open Beauty Facts</a>，
+        采用<a href="https://opendatacommons.org/licenses/odbl/">开放数据库许可协议 ODbL 1.0</a>。
+        成分词典：<a href="https://github.com/beauteeru/cosmetic-ingredients-dataset">BEAUTEE Cosmetic Ingredients Dataset (Lite)</a>，MIT License。
+        完整归属见本目录中的 <a href="ATTRIBUTION.md">ATTRIBUTION.md</a>。
+      </p>
+      <p id="footer-meta" class="caption"></p>
+    </div>
+  </footer>
+
+  <script src="assets/data.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
