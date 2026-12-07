@@ -12,6 +12,11 @@
     detailCache: {},
     idxCache: {},
     today: null,
+    missingMeta: null,
+    missingBrands: null,
+    missingPage: 0,
+    missingMode: "browse",
+    missingSearchItems: null,
   };
 
   var MISSING_KEY = "cosmetics_missing_products_v1";
@@ -117,10 +122,28 @@
     $("view-today").hidden = true;
     $("view-not-found").hidden = false;
     if (prefill) {
-      if (prefill.barcode != null) $("missing-barcode").value = prefill.barcode;
-      if (prefill.name != null) $("missing-name").value = prefill.name;
-      if (prefill.brand != null) $("missing-brand").value = prefill.brand;
+      if (prefill.barcode != null) {
+        $("missing-barcode").value = prefill.barcode;
+        $("missing-filter-barcode").value = prefill.barcode;
+      }
+      if (prefill.name != null) {
+        $("missing-name").value = prefill.name;
+        $("missing-filter-name").value = prefill.name;
+      }
+      if (prefill.brand != null) {
+        $("missing-brand").value = prefill.brand;
+      }
     }
+    ensureMissingCatalog()
+      .then(function () {
+        if (prefill && (prefill.barcode || prefill.name || prefill.brand)) {
+          return runMissingSearch();
+        }
+        return loadMissingPage(state.missingPage || 0);
+      })
+      .catch(function (err) {
+        showError(String(err.message || err));
+      });
     renderMissingList();
   }
 
@@ -136,9 +159,17 @@
 
   function renderOverview() {
     var o = state.meta.overview;
+    var mainCount = (state.meta.catalog && state.meta.catalog.main_products != null)
+      ? state.meta.catalog.main_products
+      : o.main_products != null
+        ? o.main_products
+        : o.products;
+    var missCount = (state.meta.catalog && state.meta.catalog.missing_products != null)
+      ? state.meta.catalog.missing_products
+      : o.missing_products || 0;
     $("overview-metrics").innerHTML = [
-      metricHtml("产品数", fmtInt(o.products)),
-      metricHtml("成分行", fmtInt(o.composition_rows)),
+      metricHtml("主列表产品", fmtInt(mainCount)),
+      metricHtml("条码未搜到", fmtInt(missCount)),
       metricHtml("匹配率", fmtRate(o.match_rate)),
       metricHtml("当天更新", fmtInt(state.meta.today.count)),
     ].join("");
@@ -424,6 +455,7 @@
             name: filters.name,
             brand: filters.brand,
           });
+          // 文案强调「条码没搜到」，不是译名不合格
           return;
         }
         $("results-count").textContent = "搜索结果 " + fmtInt(list.length) + " 条（显示全局编号）";
@@ -608,7 +640,198 @@
       .join("");
   }
 
+
+  function ensureMissingCatalog() {
+    if (state.missingMeta && state.missingBrands) return Promise.resolve();
+    return Promise.all([
+      fetchJson("data/missing/meta.json"),
+      fetchJson("data/missing/brands.json"),
+    ]).then(function (pair) {
+      state.missingMeta = pair[0];
+      state.missingBrands = pair[1] || [];
+      fillMissingBrandFilter();
+      var total = (state.missingMeta && state.missingMeta.total) || 0;
+      $("missing-caption").textContent = "条码缺失或不可靠 · 共 " + fmtInt(total) + " 条";
+    });
+  }
+
+  function fillMissingBrandFilter() {
+    var sel = $("missing-filter-brand");
+    if (!sel) return;
+    var brands = (state.missingBrands || []).slice().sort(function (a, b) {
+      return (b.count || 0) - (a.count || 0);
+    }).slice(0, 400);
+    sel.innerHTML =
+      '<option value="">（全部品牌）</option>' +
+      brands
+        .map(function (b) {
+          var label = (b.zh || b.en) + (b.zh && b.en && b.zh !== b.en ? " / " + b.en : "");
+          return (
+            '<option value="' +
+            escapeHtml(b.en) +
+            '">' +
+            escapeHtml(label) +
+            "（" +
+            fmtInt(b.count) +
+            "）</option>"
+          );
+        })
+        .join("");
+  }
+
+  function renderMissingItems(items) {
+    var box = $("missing-catalog");
+    if (!items || !items.length) {
+      box.innerHTML = '<div class="empty">无结果</div>';
+      return;
+    }
+    box.innerHTML = items
+      .map(function (item) {
+        return (
+          '<div class="item" tabindex="0" data-id="' +
+          item.id +
+          '"><div class="no">' +
+          escapeHtml(item.no) +
+          '</div><div><div class="title">' +
+          bilingual(item.name_zh, item.name_en, item.name_src) +
+          '</div><div class="sub">' +
+          bilingual(item.brand_zh, item.brand_en, item.brand_src) +
+          " · " +
+          escapeHtml(item.barcode || "无条码") +
+          "</div></div></div>"
+        );
+      })
+      .join("");
+  }
+
+  function renderMissingPager() {
+    var pager = $("missing-pager");
+    if (state.missingMode === "search") {
+      pager.innerHTML = "";
+      return;
+    }
+    var page = state.missingPage || 0;
+    var pages = (state.missingMeta && state.missingMeta.list_page_count) || 1;
+    pager.innerHTML =
+      '<button type="button" id="missing-prev"' +
+      (page <= 0 ? " disabled" : "") +
+      ">上一页</button>" +
+      '<span class="caption">第 ' +
+      (page + 1) +
+      " / " +
+      pages +
+      " 页</span>" +
+      '<button type="button" id="missing-next"' +
+      (page >= pages - 1 ? " disabled" : "") +
+      ">下一页</button>";
+    var prev = $("missing-prev");
+    var next = $("missing-next");
+    if (prev) prev.onclick = function () { loadMissingPage(page - 1); };
+    if (next) next.onclick = function () { loadMissingPage(page + 1); };
+  }
+
+  function loadMissingPage(page) {
+    state.missingMode = "browse";
+    state.missingPage = Math.max(0, page);
+    return fetchJson("data/missing/list/" + state.missingPage + ".json").then(function (data) {
+      renderMissingItems(data.items || []);
+      renderMissingPager();
+      $("missing-caption").textContent =
+        "条码未搜到 · 共 " + fmtInt(data.total || 0) + " 条 · 第 " + (state.missingPage + 1) + " 页";
+    });
+  }
+
+  function loadMissingIdx(kind, key) {
+    var path =
+      kind === "bc"
+        ? "data/missing/idx/bc/" + key + ".json"
+        : "data/missing/idx/q/" + key + ".json";
+    if (state.idxCache[path]) return Promise.resolve(state.idxCache[path]);
+    return fetchJson(path)
+      .then(function (data) {
+        state.idxCache[path] = data;
+        return data;
+      })
+      .catch(function () {
+        state.idxCache[path] = [];
+        return [];
+      });
+  }
+
+  function runMissingSearch() {
+    var filters = {
+      brand: ($("missing-filter-brand").value || "").trim(),
+      name: ($("missing-filter-name").value || "").trim(),
+      barcode: ($("missing-filter-barcode").value || "").trim(),
+    };
+    if (!filters.brand && !filters.name && !filters.barcode) {
+      return loadMissingPage(0);
+    }
+    state.missingMode = "search";
+    var tasks = [];
+    if (filters.barcode) tasks.push(loadMissingIdx("bc", barcodePrefix(filters.barcode)));
+    if (filters.name) tasks.push(loadMissingIdx("q", searchBucket(filters.name)));
+    if (filters.brand) tasks.push(loadMissingIdx("q", searchBucket(filters.brand)));
+    return Promise.all(tasks).then(function (parts) {
+      var map = {};
+      parts.forEach(function (arr) {
+        (arr || []).forEach(function (row) {
+          var item;
+          if (row.length === 5) {
+            item = {
+              id: row[1],
+              no: row[2],
+              barcode: row[0],
+              brand_zh: row[3],
+              brand_en: row[3],
+              name_zh: row[4],
+              name_en: row[4],
+            };
+          } else {
+            item = {
+              id: row[0],
+              no: row[1],
+              brand_en: row[2],
+              brand_zh: row[3],
+              name_en: row[4],
+              name_zh: row[5],
+              barcode: row[6],
+            };
+          }
+          map[item.id] = item;
+        });
+      });
+      var items = Object.keys(map).map(function (k) { return map[k]; });
+      items = items.filter(function (item) {
+        if (filters.brand && String(item.brand_en || "") !== filters.brand && !containsCI(item.brand_zh, filters.brand)) {
+          return false;
+        }
+        if (filters.name) {
+          if (
+            !containsCI(item.name_en, filters.name) &&
+            !containsCI(item.name_zh, filters.name) &&
+            !containsCI(item.brand_en, filters.name) &&
+            !containsCI(item.brand_zh, filters.name)
+          ) {
+            return false;
+          }
+        }
+        if (filters.barcode) {
+          var needle = filters.barcode.replace(/\D/g, "") || filters.barcode;
+          if (String(item.barcode || "").indexOf(needle) === -1) return false;
+        }
+        return true;
+      });
+      items.sort(function (a, b) { return a.no - b.no; });
+      state.missingSearchItems = items;
+      $("missing-caption").textContent = "条码未搜到 · 搜索 " + fmtInt(items.length) + " 条";
+      renderMissingItems(items.slice(0, 300));
+      renderMissingPager();
+    });
+  }
+
   function loadMissing() {
+
     try {
       return JSON.parse(localStorage.getItem(MISSING_KEY) || "[]");
     } catch (e) {
@@ -672,6 +895,20 @@
     $("detail-close").addEventListener("click", function () {
       $("detail").hidden = true;
       if ((location.hash || "").indexOf("#/p/") === 0) location.hash = "#/";
+    });
+    $("missing-filter-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      runMissingSearch().catch(function (err) { showError(String(err.message || err)); });
+    });
+    $("missing-filter-form").addEventListener("reset", function () {
+      setTimeout(function () {
+        loadMissingPage(0).catch(function (err) { showError(String(err.message || err)); });
+      }, 0);
+    });
+    $("missing-catalog").addEventListener("click", function (ev) {
+      var item = ev.target.closest(".item[data-id]");
+      if (!item) return;
+      openDetail(Number(item.getAttribute("data-id")));
     });
     $("missing-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
