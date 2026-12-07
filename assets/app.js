@@ -1,44 +1,25 @@
 (function () {
   "use strict";
 
-  var FLAG_LABELS = {
-    low_source_completeness: "来源完整度偏低",
-    very_short_ingredient_list: "成分条数过少",
-    ingredient_token_warnings: "成分切分告警",
-    missing_name: "缺产品名",
-    missing_brand: "缺品牌",
-    missing_ingredients: "缺成分原文",
-    invalid_barcode_checksum: "条形码校验失败",
-    category_is_barcode: "类目写成了条形码",
-    source_marked_incorrect_type: "来源标注错误品类",
-    noisy_product_name: "产品名含噪声",
-    brand_looks_like_company_code: "品牌字段像公司代码",
+  var state = {
+    meta: null,
+    brands: null,
+    page: 0,
+    total: 0,
+    mode: "browse", // browse | search
+    searchItems: null,
+    filters: { brand: "", name: "", barcode: "", flag: "" },
+    detailCache: {},
+    idxCache: {},
+    today: null,
   };
 
-  var MATCH_LABELS = {
-    exact: "精确",
-    synonym: "同义",
-    unmatched: "未匹配",
-  };
+  var MISSING_KEY = "cosmetics_missing_products_v1";
 
-  function flagLabel(code) {
-    return FLAG_LABELS[code] || code;
-  }
-
-  function matchLabel(status) {
-    return MATCH_LABELS[status] || status;
-  }
-
-  function fmtInt(n) {
-    return Number(n).toLocaleString("en-US");
-  }
-
-  function fmtRate(rate) {
-    return (Number(rate) * 100).toFixed(2) + "%";
-  }
+  function $(id) { return document.getElementById(id); }
 
   function escapeHtml(value) {
-    return String(value)
+    return String(value == null ? "" : value)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -46,56 +27,101 @@
       .replace(/'/g, "&#39;");
   }
 
-  function textOrFallback(value, fallback) {
-    if (value === null || value === undefined || value === "") {
-      return fallback || "（无）";
-    }
-    return String(value);
+  function fmtInt(n) {
+    return Number(n || 0).toLocaleString("en-US");
   }
 
-  function fmtShanghai(iso) {
-    if (!iso) return "（无）";
-    var date = new Date(iso);
-    if (isNaN(date.getTime())) return String(iso);
-    var parts = new Intl.DateTimeFormat("zh-CN", {
-      timeZone: "Asia/Shanghai",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).formatToParts(date);
-    var map = {};
-    parts.forEach(function (part) {
-      map[part.type] = part.value;
-    });
-    return (
-      map.year +
-      "-" +
-      map.month +
-      "-" +
-      map.day +
-      " " +
-      map.hour +
-      ":" +
-      map.minute +
-      ":" +
-      map.second +
-      "（Asia/Shanghai）"
-    );
+  function fmtRate(rate) {
+    return (Number(rate) * 100).toFixed(2) + "%";
   }
 
-  function completenessText(value) {
-    if (value === null || value === undefined || value === "") return "（无）";
-    return String(value);
-  }
-
-  function showError(message) {
-    var box = document.getElementById("load-error");
+  function showError(msg) {
+    var box = $("load-error");
     box.hidden = false;
-    box.textContent = message;
+    box.textContent = msg;
+  }
+
+  function fetchJson(path) {
+    return fetch(path, { credentials: "same-origin" }).then(function (res) {
+      if (!res.ok) throw new Error("加载失败：" + path + " (" + res.status + ")");
+      return res.json();
+    });
+  }
+
+  function markHtml(source) {
+    if (source === "official" || source === "source_zh") {
+      return '<span class="mark official" title="官方/来源中文">★</span>';
+    }
+    if (source === "display") {
+      return '<span class="mark display" title="展示译名">☆</span>';
+    }
+    return "";
+  }
+
+  function bilingual(zh, en, source) {
+    zh = zh || "";
+    en = en || "";
+    var same = zh && en && zh === en;
+    var main = zh || en || "（无）";
+    var html = escapeHtml(main) + markHtml(source);
+    if (en && zh && !same) {
+      html += '<div class="sub">' + escapeHtml(en) + "</div>";
+    } else if (!zh && en) {
+      html = escapeHtml(en);
+    }
+    return html;
+  }
+
+  function flagLabel(code) {
+    var map = (state.meta && state.meta.flag_labels) || {};
+    return map[code] || code;
+  }
+
+  function setActiveNav(name) {
+    document.querySelectorAll(".nav a").forEach(function (a) {
+      a.classList.toggle("active", a.getAttribute("data-nav") === name);
+    });
+  }
+
+  function route() {
+    var hash = location.hash || "#/";
+    if (hash.indexOf("#/today") === 0) return showToday();
+    if (hash.indexOf("#/not-found") === 0) return showNotFound();
+    if (hash.indexOf("#/p/") === 0) {
+      showHome();
+      var id = Number(hash.replace("#/p/", ""));
+      if (id) openDetail(id, false);
+      return;
+    }
+    showHome();
+  }
+
+  function showHome() {
+    setActiveNav("home");
+    $("view-home").hidden = false;
+    $("view-today").hidden = true;
+    $("view-not-found").hidden = true;
+  }
+
+  function showToday() {
+    setActiveNav("today");
+    $("view-home").hidden = true;
+    $("view-today").hidden = false;
+    $("view-not-found").hidden = true;
+    loadToday();
+  }
+
+  function showNotFound(prefill) {
+    setActiveNav("not-found");
+    $("view-home").hidden = true;
+    $("view-today").hidden = true;
+    $("view-not-found").hidden = false;
+    if (prefill) {
+      if (prefill.barcode != null) $("missing-barcode").value = prefill.barcode;
+      if (prefill.name != null) $("missing-name").value = prefill.name;
+      if (prefill.brand != null) $("missing-brand").value = prefill.brand;
+    }
+    renderMissingList();
   }
 
   function metricHtml(label, value) {
@@ -108,188 +134,46 @@
     );
   }
 
-  function containsCI(haystack, needle) {
-    if (!haystack) return false;
-    return String(haystack).toLowerCase().indexOf(String(needle).toLowerCase()) !== -1;
-  }
-
-  function barcodeDigits(value) {
-    return String(value || "").replace(/\D/g, "");
-  }
-
-  function productName(product) {
-    return product.name_raw ? product.name_raw : "（无名称）";
-  }
-
-  function matchesFilters(product, filters) {
-    if (filters.brand && (product.brand || "") !== filters.brand) return false;
-    if (filters.name) {
-      var q = filters.name;
-      if (!containsCI(product.name_raw, q) && !containsCI(product.name_normalized, q)) {
-        return false;
-      }
-    }
-    if (filters.barcode) {
-      var raw = filters.barcode.trim();
-      var digits = barcodeDigits(raw);
-      var needle = digits || raw;
-      var code = product.barcode || "";
-      if (code.indexOf(needle) === -1 && code.indexOf(raw) === -1) return false;
-    }
-    if (filters.flag) {
-      var flags = product.quality_flag_list || [];
-      if (flags.indexOf(filters.flag) === -1) return false;
-    }
-    return true;
-  }
-
-  function compareProducts(a, b) {
-    var brandA = a.brand || "";
-    var brandB = b.brand || "";
-    if (brandA < brandB) return -1;
-    if (brandA > brandB) return 1;
-    var nameA = a.name_raw || "";
-    var nameB = b.name_raw || "";
-    if (nameA < nameB) return -1;
-    if (nameA > nameB) return 1;
-    var barA = a.barcode || "";
-    var barB = b.barcode || "";
-    if (barA < barB) return -1;
-    if (barA > barB) return 1;
-    return 0;
-  }
-
-  function renderOverview(snapshot) {
-    var overview = snapshot.overview;
-    document.getElementById("overview-metrics").innerHTML = [
-      metricHtml("产品数", fmtInt(overview.products)),
-      metricHtml("成分行", fmtInt(overview.composition_rows)),
-      metricHtml("匹配率", fmtRate(overview.match_rate)),
-      metricHtml("带质量标记的产品", fmtInt(overview.products_with_quality_flags)),
+  function renderOverview() {
+    var o = state.meta.overview;
+    $("overview-metrics").innerHTML = [
+      metricHtml("产品数", fmtInt(o.products)),
+      metricHtml("成分行", fmtInt(o.composition_rows)),
+      metricHtml("匹配率", fmtRate(o.match_rate)),
+      metricHtml("当天更新", fmtInt(state.meta.today.count)),
     ].join("");
-
-    document.getElementById("overview-match").innerHTML = [
-      metricHtml("精确匹配", fmtInt(overview.match_exact)),
-      metricHtml("同义匹配", fmtInt(overview.match_synonym)),
-      metricHtml("未匹配", fmtInt(overview.match_unmatched)),
-    ].join("");
-
-    var brands = overview.brands || [];
-    var max = 1;
-    brands.forEach(function (row) {
-      if (row.count > max) max = row.count;
-    });
-    document.getElementById("brand-chart").innerHTML = brands
-      .map(function (row) {
-        var width = Math.max(2, Math.round((row.count / max) * 100));
-        return (
-          '<div class="bar-row">' +
-          '<span class="name" title="' +
-          escapeHtml(row.brand) +
-          '">' +
-          escapeHtml(row.brand) +
-          "</span>" +
-          '<div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:' +
-          width +
-          '%"></div></div>' +
-          '<span class="count">' +
-          fmtInt(row.count) +
-          "</span>" +
-          "</div>"
-        );
-      })
-      .join("");
-
-    document.querySelector("#brand-table tbody").innerHTML = brands
-      .map(function (row) {
-        return (
-          "<tr><td>" +
-          escapeHtml(row.brand) +
-          "</td><td>" +
-          fmtInt(row.count) +
-          "</td></tr>"
-        );
-      })
-      .join("");
-
-    var flagBlock = document.getElementById("flag-block");
-    var flagCounts = overview.quality_flag_counts || [];
-    if (!flagCounts.length) {
-      flagBlock.innerHTML = '<p class="empty">当前没有质量标记。</p>';
-    } else {
-      flagBlock.innerHTML =
-        '<table class="plain"><thead><tr><th>标记</th><th>中文说明</th><th>产品数</th></tr></thead><tbody>' +
-        flagCounts
-          .map(function (row) {
-            return (
-              "<tr><td><code>" +
-              escapeHtml(row.flag) +
-              "</code></td><td>" +
-              escapeHtml(row.label) +
-              "</td><td>" +
-              fmtInt(row.count) +
-              "</td></tr>"
-            );
-          })
-          .join("") +
-        "</tbody></table>";
-    }
-
-    var run = overview.latest_ingest_run;
-    var captions = [];
-    if (run) {
-      captions.push(
-        "最近一次导入：开始 " +
-          fmtShanghai(run.started_at) +
-          "，结束 " +
-          fmtShanghai(run.finished_at) +
-          "；扫描 " +
-          fmtInt(run.records_in) +
-          " 行，写入 " +
-          fmtInt(run.products_written) +
-          " 款产品。"
-      );
-    }
-    captions.push(
-      "导出自 `" +
-        (overview.db_path || "data/cosmetics_base.sqlite") +
-        "` 的静态快照，不直连底库。"
-    );
-    document.getElementById("ingest-caption").innerHTML = captions
-      .map(function (line) {
-        return escapeHtml(line);
-      })
-      .join("<br>");
-
-    var generated = snapshot.generated_at
-      ? "本快照导出时间：" + fmtShanghai(snapshot.generated_at)
-      : "";
-    if (snapshot.source_db_sha256) {
-      generated +=
-        (generated ? "。 " : "") +
-        "底库 SHA-256：" +
-        snapshot.source_db_sha256;
-    }
-    document.getElementById("footer-meta").textContent = generated;
+    $("footer-meta").textContent =
+      "导出 " +
+      (state.meta.generated_at || "") +
+      " · 底库 SHA-256 " +
+      (state.meta.source_db_sha256 || "");
   }
 
-  function fillFilters(snapshot) {
-    var brandSelect = document.getElementById("filter-brand");
-    var flagSelect = document.getElementById("filter-flag");
-    var brands = {};
-    (snapshot.overview.brands || []).forEach(function (row) {
-      brands[row.brand] = true;
+  function fillFilters() {
+    var brandSelect = $("filter-brand");
+    var brands = (state.brands || []).slice().sort(function (a, b) {
+      return (b.count || 0) - (a.count || 0);
     });
-    var brandNames = Object.keys(brands).sort();
+    // Mobile-friendly: keep the heaviest brands in the select; others remain searchable by name/barcode.
+    var top = brands.slice(0, 400);
     brandSelect.innerHTML =
       '<option value="">（全部品牌）</option>' +
-      brandNames
-        .map(function (name) {
-          return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + "</option>";
+      top
+        .map(function (b) {
+          var label = (b.zh || b.en) + (b.zh && b.en && b.zh !== b.en ? " / " + b.en : "");
+          return (
+            '<option value="' +
+            escapeHtml(b.en) +
+            '">' +
+            escapeHtml(label) +
+            "（" +
+            fmtInt(b.count) +
+            "）</option>"
+          );
         })
         .join("");
-
-    var flags = snapshot.overview.quality_flag_counts || [];
+    var flagSelect = $("filter-flag");
+    var flags = (state.meta.overview && state.meta.overview.quality_flag_counts) || [];
     flagSelect.innerHTML =
       '<option value="">（全部）</option>' +
       flags
@@ -298,7 +182,7 @@
             '<option value="' +
             escapeHtml(row.flag) +
             '">' +
-            escapeHtml(row.flag + " — " + row.label) +
+            escapeHtml(row.label) +
             "</option>"
           );
         })
@@ -307,252 +191,541 @@
 
   function readFilters() {
     return {
-      brand: document.getElementById("filter-brand").value || "",
-      name: (document.getElementById("filter-name").value || "").trim(),
-      barcode: (document.getElementById("filter-barcode").value || "").trim(),
-      flag: document.getElementById("filter-flag").value || "",
+      brand: $("filter-brand").value || "",
+      name: ($("filter-name").value || "").trim(),
+      barcode: ($("filter-barcode").value || "").trim(),
+      flag: $("filter-flag").value || "",
     };
   }
 
-  var state = {
-    products: [],
-    filtered: [],
-    selectedId: null,
-  };
-
-  function renderResults() {
-    var tbody = document.querySelector("#results-table tbody");
-    document.getElementById("results-count").innerHTML =
-      "找到 <strong>" + fmtInt(state.filtered.length) + "</strong> 款产品。";
-    if (!state.filtered.length) {
-      tbody.innerHTML =
-        '<tr><td colspan="7">没有符合条件的产品。请调整筛选条件。</td></tr>';
+  function renderItems(items) {
+    var box = $("results");
+    if (!items || !items.length) {
+      box.innerHTML = '<div class="empty">无结果</div>';
       return;
     }
-    tbody.innerHTML = state.filtered
-      .map(function (product) {
-        var selected = product.product_id === state.selectedId ? " is-selected" : "";
-        var flags = (product.quality_flag_list || []).map(flagLabel).join("；");
+    box.innerHTML = items
+      .map(function (item) {
         return (
-          '<tr class="' +
-          selected.trim() +
-          '" data-id="' +
-          escapeHtml(String(product.product_id)) +
-          '" tabindex="0">' +
-          "<td>" +
-          escapeHtml(String(product.product_id)) +
-          "</td><td>" +
-          escapeHtml(product.barcode || "") +
-          "</td><td>" +
-          escapeHtml(productName(product)) +
-          "</td><td>" +
-          escapeHtml(product.brand || "") +
-          "</td><td>" +
-          escapeHtml(product.quantity_raw || "") +
-          "</td><td>" +
-          fmtInt(product.ingredient_count || 0) +
-          "</td><td>" +
-          escapeHtml(flags) +
-          "</td></tr>"
+          '<div class="item" tabindex="0" data-id="' +
+          item.id +
+          '"><div class="no">' +
+          escapeHtml(item.no) +
+          '</div><div><div class="title">' +
+          bilingual(item.name_zh, item.name_en, item.name_src) +
+          '</div><div class="sub">' +
+          bilingual(item.brand_zh, item.brand_en, item.brand_src) +
+          " · " +
+          escapeHtml(item.barcode || "无条码") +
+          " · 成分 " +
+          fmtInt(item.icount || 0) +
+          "</div></div></div>"
         );
       })
       .join("");
   }
 
-  function renderDetail() {
-    var box = document.getElementById("detail-body");
-    if (!state.filtered.length) {
-      box.innerHTML = '<p class="empty">没有符合条件的产品。请调整筛选条件。</p>';
+  function renderPager() {
+    var pager = $("pager");
+    if (state.mode === "search") {
+      pager.innerHTML = "";
       return;
     }
-    var product = null;
-    for (var i = 0; i < state.filtered.length; i++) {
-      if (state.filtered[i].product_id === state.selectedId) {
-        product = state.filtered[i];
-        break;
-      }
-    }
-    if (!product) {
-      product = state.filtered[0];
-      state.selectedId = product.product_id;
-    }
-
-    var barcodeNote =
-      product.barcode_valid === 1 ? "（校验通过）" : "（校验未通过或无效）";
-    var flags = product.quality_flag_list || [];
-    var flagHtml = flags.length
-      ? "<ul class='flag-list'>" +
-        flags
-          .map(function (code) {
-            return (
-              "<li><code>" +
-              escapeHtml(code) +
-              "</code> — " +
-              escapeHtml(flagLabel(code)) +
-              "</li>"
-            );
-          })
-          .join("") +
-        "</ul>"
-      : '<p class="empty">无</p>';
-
-    var sourceLink = product.source_product_url
-      ? '<p><a href="' +
-        escapeHtml(product.source_product_url) +
-        '" target="_blank" rel="noopener noreferrer">在 Open Beauty Facts 查看来源页</a></p>'
-      : "";
-    var imageLink = product.image_url
-      ? '<p><a href="' +
-        escapeHtml(product.image_url) +
-        '" target="_blank" rel="noopener noreferrer">产品图片链接</a></p>'
-      : "";
-
-    var ings = product.ingredients || [];
-    var rows = ings
-      .map(function (row) {
-        var status = row.match_status || "";
-        return (
-          "<tr>" +
-          "<td>" +
-          escapeHtml(String(row.position)) +
-          "</td><td>" +
-          escapeHtml(row.raw_token || "") +
-          "</td><td>" +
-          escapeHtml(row.matched_inci || "") +
-          '</td><td><span class="tag match-' +
-          escapeHtml(status) +
-          '">' +
-          escapeHtml(matchLabel(status)) +
-          "</span></td><td>" +
-          escapeHtml(row.percent_text || "") +
-          "</td><td>" +
-          escapeHtml(row.cosing_id || "") +
-          "</td><td>" +
-          escapeHtml(row.cas_no || "") +
-          "</td></tr>"
-        );
-      })
-      .join("");
-
-    box.innerHTML =
-      '<div class="detail-grid">' +
-      "<div>" +
-      '<h3 class="detail-title">' +
-      escapeHtml(productName(product)) +
-      "</h3>" +
-      "<ul class='meta-list'>" +
-      "<li><strong>品牌：</strong>" +
-      escapeHtml(textOrFallback(product.brand || product.brand_raw)) +
-      "</li>" +
-      "<li><strong>原始品牌字段：</strong>" +
-      escapeHtml(textOrFallback(product.brand_raw, "（空）")) +
-      "</li>" +
-      "<li><strong>条形码：</strong>" +
-      escapeHtml(textOrFallback(product.barcode)) +
-      "  " +
-      escapeHtml(barcodeNote) +
-      "</li>" +
-      "<li><strong>规格：</strong>" +
-      escapeHtml(textOrFallback(product.quantity_raw)) +
-      "</li>" +
-      "<li><strong>类目：</strong>" +
-      escapeHtml(textOrFallback(product.categories_raw)) +
-      "</li>" +
-      "<li><strong>国家/地区：</strong>" +
-      escapeHtml(textOrFallback(product.countries_raw)) +
-      "</li>" +
-      "<li><strong>来源完整度：</strong>" +
-      escapeHtml(completenessText(product.completeness)) +
-      "</li>" +
-      "</ul>" +
-      sourceLink +
-      "</div><div><h3>质量标记</h3>" +
-      flagHtml +
-      imageLink +
-      "</div></div>" +
-      "<h3>成分列表（" +
-      fmtInt(ings.length) +
-      " 条，来自包装成分原文切分）</h3>" +
-      '<div class="table-wrap" style="box-shadow:none;padding:0;border:1px solid var(--line)">' +
-      '<table class="data" style="min-width:680px;cursor:default">' +
-      "<thead><tr><th>顺序</th><th>原始写法</th><th>匹配 INCI</th><th>匹配状态</th><th>含量</th><th>CosIng</th><th>CAS</th></tr></thead>" +
-      "<tbody>" +
-      (rows || '<tr><td colspan="7">无成分行</td></tr>') +
-      "</tbody></table></div>";
+    var page = state.page;
+    var pages = state.meta.list_page_count || 1;
+    pager.innerHTML =
+      '<button type="button" id="prev-page"' +
+      (page <= 0 ? " disabled" : "") +
+      ">上一页</button>" +
+      "<span class=\"caption\">第 " +
+      (page + 1) +
+      " / " +
+      pages +
+      " 页（全局编号连续）</span>" +
+      '<button type="button" id="next-page"' +
+      (page >= pages - 1 ? " disabled" : "") +
+      ">下一页</button>";
+    var prev = $("prev-page");
+    var next = $("next-page");
+    if (prev) prev.onclick = function () { loadListPage(page - 1); };
+    if (next) next.onclick = function () { loadListPage(page + 1); };
   }
 
-  function applyFilters(keepSelection) {
-    var filters = readFilters();
-    state.filtered = state.products.filter(function (product) {
-      return matchesFilters(product, filters);
+  function loadListPage(page) {
+    state.mode = "browse";
+    state.page = Math.max(0, page);
+    $("results-count").textContent = "浏览全部 · 第 " + (state.page + 1) + " 页";
+    return fetchJson("data/list/" + state.page + ".json").then(function (data) {
+      state.total = data.total;
+      renderItems(data.items || []);
+      renderPager();
     });
-    var stillThere = false;
-    if (keepSelection && state.selectedId != null) {
-      for (var i = 0; i < state.filtered.length; i++) {
-        if (state.filtered[i].product_id === state.selectedId) {
-          stillThere = true;
-          break;
+  }
+
+  function searchBucket(text) {
+    var s = String(text || "").toLowerCase().replace(/[^0-9a-z\u4e00-\u9fff]+/g, "");
+    if (!s) return "other";
+    var ch = s.charAt(0);
+    if (ch >= "0" && ch <= "9") return "0-9";
+    if (ch >= "a" && ch <= "z") return ch;
+    if (ch >= "\u4e00" && ch <= "\u9fff") return "zh-" + (ch.charCodeAt(0) % 16).toString(16);
+    return "other";
+  }
+
+  function barcodePrefix(code) {
+    var digits = String(code || "").replace(/\D/g, "");
+    if (!digits) return "other";
+    return (digits.slice(0, 3) + "000").slice(0, 3);
+  }
+
+  function loadIdx(kind, key) {
+    var path = kind === "bc" ? "data/idx/bc/" + key + ".json" : "data/idx/q/" + key + ".json";
+    if (state.idxCache[path]) return Promise.resolve(state.idxCache[path]);
+    return fetchJson(path)
+      .then(function (data) {
+        state.idxCache[path] = data;
+        return data;
+      })
+      .catch(function () {
+        state.idxCache[path] = [];
+        return [];
+      });
+  }
+
+  function containsCI(hay, needle) {
+    return String(hay || "").toLowerCase().indexOf(String(needle || "").toLowerCase()) !== -1;
+  }
+
+  function runSearch() {
+    var filters = readFilters();
+    state.filters = filters;
+    var has =
+      filters.brand || filters.name || filters.barcode || filters.flag;
+    if (!has) {
+      return loadListPage(0);
+    }
+    state.mode = "search";
+    var tasks = [];
+    if (filters.barcode) {
+      tasks.push(loadIdx("bc", barcodePrefix(filters.barcode)));
+    }
+    if (filters.name) {
+      tasks.push(loadIdx("q", searchBucket(filters.name)));
+    }
+    if (filters.brand) {
+      tasks.push(loadIdx("q", searchBucket(filters.brand)));
+    }
+    if (filters.flag) {
+      var safeFlag = String(filters.flag).replace(/[^a-zA-Z0-9_\-]+/g, "_").slice(0, 80) || "unknown";
+      tasks.push(
+        fetchJson("data/idx/flag/" + safeFlag + ".json").catch(function () { return []; })
+      );
+    }
+    return Promise.all(tasks).then(function (parts) {
+      var map = {};
+      function addRow(row) {
+        // bc rows: [barcode, id, no, brand, name]
+        // q rows: [id, no, brand_en, brand_zh, name_en, name_zh, barcode]
+        var item;
+        if (row.length >= 7 || typeof row[2] === "string" && row.length === 5 && filters.barcode) {
+          if (row.length === 5 && filters.barcode) {
+            item = {
+              id: row[1],
+              no: row[2],
+              barcode: row[0],
+              brand_zh: row[3],
+              brand_en: row[3],
+              name_zh: row[4],
+              name_en: row[4],
+              icount: 0,
+            };
+          } else {
+            item = {
+              id: row[0],
+              no: row[1],
+              brand_en: row[2],
+              brand_zh: row[3],
+              name_en: row[4],
+              name_zh: row[5],
+              barcode: row[6],
+              icount: 0,
+            };
+          }
+        } else if (row.length === 5) {
+          item = {
+            id: row[1],
+            no: row[2],
+            barcode: row[0],
+            brand_zh: row[3],
+            brand_en: row[3],
+            name_zh: row[4],
+            name_en: row[4],
+            icount: 0,
+          };
+        } else {
+          item = {
+            id: row[0],
+            no: row[1],
+            brand_en: row[2],
+            brand_zh: row[3],
+            name_en: row[4],
+            name_zh: row[5],
+            barcode: row[6],
+            icount: 0,
+          };
+        }
+        map[item.id] = item;
+      }
+      parts.forEach(function (arr) {
+        (arr || []).forEach(addRow);
+      });
+      // If only brand selected, ensure brand bucket loaded
+      var items = Object.keys(map).map(function (k) { return map[k]; });
+      items = items.filter(function (item) {
+        if (filters.brand) {
+          var b = filters.brand.toLowerCase();
+          if (
+            String(item.brand_en || "").toLowerCase() !== b &&
+            String(item.brand_zh || "").toLowerCase() !== b &&
+            !containsCI(item.brand_en, filters.brand) &&
+            !containsCI(item.brand_zh, filters.brand)
+          ) {
+            // brand select uses exact en value
+            if (String(item.brand_en || "") !== filters.brand) return false;
+          }
+        }
+        if (filters.name) {
+          if (
+            !containsCI(item.name_en, filters.name) &&
+            !containsCI(item.name_zh, filters.name) &&
+            !containsCI(item.brand_en, filters.name) &&
+            !containsCI(item.brand_zh, filters.name)
+          ) {
+            return false;
+          }
+        }
+        if (filters.barcode) {
+          var needle = filters.barcode.replace(/\D/g, "") || filters.barcode;
+          if (String(item.barcode || "").indexOf(needle) === -1) return false;
+        }
+        return true;
+      });
+      // flag filter needs detail; skip unless we later hydrate. For now if flag set, hydrate from detail shards for candidates only when small
+      items.sort(function (a, b) { return a.no - b.no; });
+
+      function finish(list) {
+        if (!list.length) {
+          $("results-count").textContent = "0 条";
+          renderItems([]);
+          renderPager();
+          location.hash = "#/not-found";
+          showNotFound({
+            barcode: filters.barcode,
+            name: filters.name,
+            brand: filters.brand,
+          });
+          return;
+        }
+        $("results-count").textContent = "搜索结果 " + fmtInt(list.length) + " 条（显示全局编号）";
+        state.searchItems = list;
+        renderItems(list.slice(0, 200));
+        renderPager();
+        if (list.length > 200) {
+          $("results-count").textContent += "，列表先显示前 200 条";
         }
       }
-    }
-    if (!stillThere) {
-      state.selectedId = state.filtered.length ? state.filtered[0].product_id : null;
-    }
-    renderResults();
-    renderDetail();
+
+      if (!filters.flag) {
+        finish(items);
+        return;
+      }
+      // hydrate flags for up to 400 candidates
+      var subset = items.slice(0, 400);
+      return Promise.all(
+        subset.map(function (item) {
+          return loadDetail(item.id).then(function (detail) {
+            item.flags = (detail && detail.flags) || [];
+            item.icount = detail && detail.ingredients ? detail.ingredients.length : 0;
+            item.name_src = detail && detail.name_src;
+            item.brand_src = detail && detail.brand_src;
+            return item;
+          });
+        })
+      ).then(function (hydrated) {
+        finish(
+          hydrated.filter(function (item) {
+            return (item.flags || []).indexOf(filters.flag) !== -1;
+          })
+        );
+      });
+    });
   }
 
-  function selectProduct(id, scrollToDetail) {
-    state.selectedId = id;
-    renderResults();
-    renderDetail();
-    if (scrollToDetail) {
-      document.getElementById("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+  function loadDetail(id) {
+    var shard = Math.floor(id / ((state.meta && state.meta.detail_shard_size) || 200));
+    var path = "data/detail/" + shard + ".json";
+    var cached = state.detailCache[path];
+    var p = cached
+      ? Promise.resolve(cached)
+      : fetchJson(path).then(function (data) {
+          state.detailCache[path] = data;
+          return data;
+        });
+    return p.then(function (data) {
+      return data[String(id)] || null;
+    });
+  }
+
+  function openDetail(id, updateHash) {
+    return loadDetail(id).then(function (detail) {
+      if (!detail) {
+        showError("未找到产品详情：" + id);
+        return;
+      }
+      if (updateHash !== false) {
+        location.hash = "#/p/" + id;
+      }
+      var labels = (state.meta && state.meta.labels) || {};
+      var cosingLabel = labels.cosing || "欧盟化妆品成分数据库编号（CosIng）";
+      var casLabel = labels.cas || "化学文摘社登记号（CAS）";
+      var flags = (detail.flags || [])
+        .map(function (f) {
+          return '<span class="flag">' + escapeHtml(flagLabel(f)) + "</span>";
+        })
+        .join(" ");
+      var ings = (detail.ingredients || [])
+        .map(function (ing) {
+          var inci = ing.matched_inci || "";
+          var inciZh = ing.matched_inci_zh || "";
+          var inciHtml = bilingual(inciZh, inci, ing.inci_zh_source);
+          return (
+            "<tr><td>" +
+            escapeHtml(ing.position) +
+            "</td><td>" +
+            escapeHtml(ing.raw_token || "") +
+            "</td><td>" +
+            inciHtml +
+            '</td><td><span class="badge ' +
+            escapeHtml(ing.match_status || "") +
+            '">' +
+            escapeHtml(
+              ({ exact: "精确", synonym: "同义", unmatched: "未匹配" }[ing.match_status] ||
+                ing.match_status ||
+                "")
+            ) +
+            "</span></td><td>" +
+            escapeHtml(ing.cosing_id || "—") +
+            "</td><td>" +
+            escapeHtml(ing.cas_no || "—") +
+            "</td></tr>"
+          );
+        })
+        .join("");
+      $("detail").hidden = false;
+      $("detail-body").innerHTML =
+        "<dl class=\"kv\">" +
+        "<dt>全局编号</dt><dd>" +
+        escapeHtml(detail.no) +
+        "</dd>" +
+        "<dt>条形码</dt><dd>" +
+        escapeHtml(detail.barcode || "（无）") +
+        "</dd>" +
+        "<dt>品牌</dt><dd>" +
+        bilingual(detail.brand_zh, detail.brand_en, detail.brand_src) +
+        "</dd>" +
+        "<dt>名称</dt><dd>" +
+        bilingual(detail.name_zh, detail.name_en, detail.name_src) +
+        "</dd>" +
+        "<dt>规格</dt><dd>" +
+        escapeHtml(detail.qty || "（无）") +
+        "</dd>" +
+        "<dt>质量标记</dt><dd class=\"flags\">" +
+        (flags || "（无）") +
+        "</dd>" +
+        "<dt>来源更新</dt><dd>" +
+        escapeHtml(detail.source_updated_at || "（无）") +
+        "</dd>" +
+        "<dt>来源链接</dt><dd>" +
+        (detail.source_url
+          ? '<a href="' + escapeHtml(detail.source_url) + '" target="_blank" rel="noopener">Open Beauty Facts</a>'
+          : "（无）") +
+        "</dd>" +
+        "</dl>" +
+        '<div class="table-wrap"><table class="ing-table"><thead><tr>' +
+        "<th>#</th><th>成分原文</th><th>匹配 INCI / 中文</th><th>状态</th><th>" +
+        escapeHtml(cosingLabel) +
+        "</th><th>" +
+        escapeHtml(casLabel) +
+        "</th></tr></thead><tbody>" +
+        (ings || '<tr><td colspan="6">无成分行</td></tr>') +
+        "</tbody></table></div>";
+      $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  function loadToday() {
+    if (state.today) {
+      renderToday(state.today);
+      return Promise.resolve();
     }
+    return fetchJson("data/today.json").then(function (data) {
+      state.today = data;
+      renderToday(data);
+    });
+  }
+
+  function renderToday(data) {
+    $("today-caption").textContent =
+      (data.day || "") +
+      "（Asia/Shanghai）· " +
+      fmtInt(data.count || 0) +
+      " 条 · 依据 " +
+      ((data.rule && data.rule.field) || "source_updated_at");
+    var box = $("today-list");
+    var items = data.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">当天无更新产品</div>';
+      return;
+    }
+    box.innerHTML = items
+      .map(function (item) {
+        return (
+          '<div class="item" tabindex="0" data-id="' +
+          item.id +
+          '"><div class="no">' +
+          escapeHtml(item.no) +
+          '</div><div><div class="title">' +
+          bilingual(item.name_zh, item.name_en, "display") +
+          '</div><div class="sub">' +
+          bilingual(item.brand_zh, item.brand_en, "display") +
+          " · " +
+          escapeHtml(item.barcode || "") +
+          " · " +
+          escapeHtml(item.source_updated_at || "") +
+          "</div></div></div>"
+        );
+      })
+      .join("");
+  }
+
+  function loadMissing() {
+    try {
+      return JSON.parse(localStorage.getItem(MISSING_KEY) || "[]");
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveMissing(list) {
+    localStorage.setItem(MISSING_KEY, JSON.stringify(list));
+  }
+
+  function renderMissingList() {
+    var list = loadMissing();
+    var box = $("missing-list");
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">暂无本机记录</div>';
+      return;
+    }
+    box.innerHTML = list
+      .map(function (row, idx) {
+        return (
+          '<div class="item" data-miss="' +
+          idx +
+          '"><div class="no">' +
+          (idx + 1) +
+          '</div><div><div class="title">' +
+          escapeHtml(row.name || "（无名称）") +
+          '</div><div class="sub">' +
+          escapeHtml(row.brand || "（无品牌）") +
+          " · " +
+          escapeHtml(row.barcode || "无条码") +
+          " · " +
+          escapeHtml(row.saved_at || "") +
+          (row.note ? " · " + escapeHtml(row.note) : "") +
+          "</div></div></div>"
+        );
+      })
+      .join("");
+  }
+
+  function bindEvents() {
+    $("filter-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      runSearch().catch(function (err) { showError(String(err.message || err)); });
+    });
+    $("filter-form").addEventListener("reset", function () {
+      setTimeout(function () {
+        loadListPage(0).catch(function (err) { showError(String(err.message || err)); });
+      }, 0);
+    });
+    $("results").addEventListener("click", function (ev) {
+      var item = ev.target.closest(".item[data-id]");
+      if (!item) return;
+      openDetail(Number(item.getAttribute("data-id")));
+    });
+    $("today-list").addEventListener("click", function (ev) {
+      var item = ev.target.closest(".item[data-id]");
+      if (!item) return;
+      location.hash = "#/p/" + item.getAttribute("data-id");
+    });
+    $("detail-close").addEventListener("click", function () {
+      $("detail").hidden = true;
+      if ((location.hash || "").indexOf("#/p/") === 0) location.hash = "#/";
+    });
+    $("missing-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var row = {
+        barcode: $("missing-barcode").value.trim(),
+        name: $("missing-name").value.trim(),
+        brand: $("missing-brand").value.trim(),
+        note: $("missing-note").value.trim(),
+        saved_at: new Date().toISOString(),
+      };
+      if (!row.barcode && !row.name && !row.brand) return;
+      var list = loadMissing();
+      list.unshift(row);
+      saveMissing(list.slice(0, 200));
+      $("missing-note").value = "";
+      renderMissingList();
+    });
+    $("missing-copy").addEventListener("click", function () {
+      var list = loadMissing();
+      var text = JSON.stringify(list, null, 2);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text);
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+    });
+    $("missing-clear").addEventListener("click", function () {
+      localStorage.removeItem(MISSING_KEY);
+      renderMissingList();
+    });
+    window.addEventListener("hashchange", route);
   }
 
   function init() {
-    var snapshot = window.__COSMETICS_SNAPSHOT__;
-    if (!snapshot || !snapshot.overview || !Array.isArray(snapshot.products)) {
-      showError("未载入产品库快照。请通过 GitHub Pages 或本地静态服务打开本页，勿只打开残缺的 HTML 文件。");
-      return;
-    }
-
-    state.products = snapshot.products.slice().sort(compareProducts);
-    renderOverview(snapshot);
-    fillFilters(snapshot);
-
-    var form = document.getElementById("filter-form");
-    form.addEventListener("input", function () {
-      applyFilters(true);
-    });
-    form.addEventListener("change", function () {
-      applyFilters(true);
-    });
-    form.addEventListener("submit", function (event) {
-      event.preventDefault();
-      applyFilters(true);
-    });
-    form.addEventListener("reset", function () {
-      window.setTimeout(function () {
-        applyFilters(false);
-      }, 0);
-    });
-
-    document.querySelector("#results-table tbody").addEventListener("click", function (event) {
-      var row = event.target.closest("tr[data-id]");
-      if (!row) return;
-      selectProduct(Number(row.getAttribute("data-id")), true);
-    });
-    document.querySelector("#results-table tbody").addEventListener("keydown", function (event) {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      var row = event.target.closest("tr[data-id]");
-      if (!row) return;
-      event.preventDefault();
-      selectProduct(Number(row.getAttribute("data-id")), true);
-    });
-
-    applyFilters(false);
+    bindEvents();
+    Promise.all([fetchJson("data/meta.json"), fetchJson("data/brands.json")])
+      .then(function (pair) {
+        state.meta = pair[0];
+        state.brands = pair[1];
+        renderOverview();
+        fillFilters();
+        route();
+        if (!(location.hash || "#/").length || location.hash === "#/" || location.hash === "#") {
+          return loadListPage(0);
+        }
+      })
+      .catch(function (err) {
+        showError(String(err.message || err));
+      });
   }
 
   if (document.readyState === "loading") {
