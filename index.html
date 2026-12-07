@@ -14,7 +14,7 @@
       <nav class="nav" aria-label="主导航">
         <a href="#/" data-nav="home">查询</a>
         <a href="#/today" data-nav="today">当天更新</a>
-        <a href="#/not-found" data-nav="not-found">未搜到产品</a>
+        <a href="#/not-found" data-nav="not-found">条码未搜到</a>
       </nav>
     </div>
   </header>
@@ -72,8 +72,30 @@
 
     <section id="view-not-found" class="view" hidden>
       <div class="list-head">
-        <h2>未搜到产品</h2>
+        <h2>条码未搜到</h2>
+        <p class="caption">这里只列条码缺失或校验不可靠、因而没法按条码可靠找到的产品（且中文名可读）。译名生硬的条目不会出现在本站。</p>
+        <p id="missing-caption" class="caption"></p>
       </div>
+      <form id="missing-filter-form" class="card filter-grid" action="#" method="get">
+        <label>
+          <span>品牌</span>
+          <select id="missing-filter-brand" name="brand"></select>
+        </label>
+        <label>
+          <span>名称关键词</span>
+          <input id="missing-filter-name" name="name" type="search" autocomplete="off">
+        </label>
+        <label>
+          <span>条形码</span>
+          <input id="missing-filter-barcode" name="barcode" type="search" inputmode="numeric" autocomplete="off">
+        </label>
+        <div class="filter-actions">
+          <button type="submit">搜索</button>
+          <button type="reset">清除</button>
+        </div>
+      </form>
+      <div id="missing-catalog" class="card list"></div>
+      <div id="missing-pager" class="pager"></div>
       <form id="missing-form" class="card filter-grid" action="#" method="post">
         <label>
           <span>条形码</span>
@@ -89,7 +111,7 @@
         </label>
         <label class="full">
           <span>备注</span>
-          <textarea id="missing-note" name="note" rows="3"></textarea>
+          <textarea id="missing-note" name="note" rows="2"></textarea>
         </label>
         <div class="filter-actions">
           <button type="submit">保存到本机</button>
