@@ -327,6 +327,37 @@
     return String(hay || "").toLowerCase().indexOf(String(needle || "").toLowerCase()) !== -1;
   }
 
+  function parseIndexRow(row) {
+    // bc: [barcode, id, no, brand, name, icount?]
+    // q / flag: [id, no, brand_en, brand_zh, name_en, name_zh, barcode, icount?]
+    if (!row || !row.length) return null;
+    var item;
+    if (typeof row[0] === "string" && row.length <= 6) {
+      item = {
+        id: row[1],
+        no: row[2],
+        barcode: row[0],
+        brand_zh: row[3],
+        brand_en: row[3],
+        name_zh: row[4],
+        name_en: row[4],
+        icount: row.length >= 6 ? Number(row[5]) || 0 : 0,
+      };
+    } else {
+      item = {
+        id: row[0],
+        no: row[1],
+        brand_en: row[2],
+        brand_zh: row[3],
+        name_en: row[4],
+        name_zh: row[5],
+        barcode: row[6],
+        icount: row.length >= 8 ? Number(row[7]) || 0 : 0,
+      };
+    }
+    return item;
+  }
+
   function runSearch() {
     var filters = readFilters();
     state.filters = filters;
@@ -355,56 +386,8 @@
     return Promise.all(tasks).then(function (parts) {
       var map = {};
       function addRow(row) {
-        // bc rows: [barcode, id, no, brand, name]
-        // q rows: [id, no, brand_en, brand_zh, name_en, name_zh, barcode]
-        var item;
-        if (row.length >= 7 || typeof row[2] === "string" && row.length === 5 && filters.barcode) {
-          if (row.length === 5 && filters.barcode) {
-            item = {
-              id: row[1],
-              no: row[2],
-              barcode: row[0],
-              brand_zh: row[3],
-              brand_en: row[3],
-              name_zh: row[4],
-              name_en: row[4],
-              icount: 0,
-            };
-          } else {
-            item = {
-              id: row[0],
-              no: row[1],
-              brand_en: row[2],
-              brand_zh: row[3],
-              name_en: row[4],
-              name_zh: row[5],
-              barcode: row[6],
-              icount: 0,
-            };
-          }
-        } else if (row.length === 5) {
-          item = {
-            id: row[1],
-            no: row[2],
-            barcode: row[0],
-            brand_zh: row[3],
-            brand_en: row[3],
-            name_zh: row[4],
-            name_en: row[4],
-            icount: 0,
-          };
-        } else {
-          item = {
-            id: row[0],
-            no: row[1],
-            brand_en: row[2],
-            brand_zh: row[3],
-            name_en: row[4],
-            name_zh: row[5],
-            barcode: row[6],
-            icount: 0,
-          };
-        }
+        var item = parseIndexRow(row);
+        if (!item) return;
         map[item.id] = item;
       }
       parts.forEach(function (arr) {
@@ -776,28 +759,8 @@
       var map = {};
       parts.forEach(function (arr) {
         (arr || []).forEach(function (row) {
-          var item;
-          if (row.length === 5) {
-            item = {
-              id: row[1],
-              no: row[2],
-              barcode: row[0],
-              brand_zh: row[3],
-              brand_en: row[3],
-              name_zh: row[4],
-              name_en: row[4],
-            };
-          } else {
-            item = {
-              id: row[0],
-              no: row[1],
-              brand_en: row[2],
-              brand_zh: row[3],
-              name_en: row[4],
-              name_zh: row[5],
-              barcode: row[6],
-            };
-          }
+          var item = parseIndexRow(row);
+          if (!item) return;
           map[item.id] = item;
         });
       });
